@@ -5,7 +5,12 @@ import sys
 import json
 import os
 
-CONFIG_FILE = "config.json"
+try:
+    from app_paths import get_config_path
+except ImportError:
+    from execution.app_paths import get_config_path
+
+CONFIG_FILE = get_config_path()
 
 def save_to_config(key_type, coords, color):
     if not os.path.exists(CONFIG_FILE):

@@ -4,36 +4,48 @@
         "Default": {
             "hp": {
                 "coords": [
-                    100,
-                    200
-                ],
-                "color": [
-                    255,
                     0,
                     0
                 ],
-                "key": "1"
+                "color": [
+                    0,
+                    0,
+                    0
+                ],
+                "key": "1",
+                "cooldown": 1.0,
+                "confirm_frames": 2,
+                "tolerance": 45,
+                "sample_radius": 3
             },
             "mana": {
                 "coords": [
-                    300,
-                    400
+                    0,
+                    0
                 ],
                 "color": [
                     0,
                     0,
-                    255
+                    0
                 ],
-                "key": "2"
+                "key": "2",
+                "cooldown": 2.0,
+                "confirm_frames": 2,
+                "tolerance": 45,
+                "sample_radius": 3
             },
             "interval": 0.1,
             "cooldown": 1.0,
+            "debug_mode": false,
+            "url": "https://poe.ninja/poe2/builds",
             "skills": [
                 {
-                    "key": "3",
-                    "timer": 5.0,
+                    "key": "",
+                    "combo_key": "",
+                    "combo_delay": 0.3,
+                    "pause": 5.0,
+                    "confirm_frames": 2,
                     "enabled": false,
-                    "use_pixel": false,
                     "pixel_coords": [
                         0,
                         0
@@ -46,9 +58,11 @@
                 },
                 {
                     "key": "",
-                    "timer": 1.0,
+                    "combo_key": "",
+                    "combo_delay": 0.3,
+                    "pause": 5.0,
+                    "confirm_frames": 2,
                     "enabled": false,
-                    "use_pixel": false,
                     "pixel_coords": [
                         0,
                         0
@@ -61,9 +75,11 @@
                 },
                 {
                     "key": "",
-                    "timer": 1.0,
+                    "combo_key": "",
+                    "combo_delay": 0.3,
+                    "pause": 5.0,
+                    "confirm_frames": 2,
                     "enabled": false,
-                    "use_pixel": false,
                     "pixel_coords": [
                         0,
                         0
@@ -76,9 +92,11 @@
                 },
                 {
                     "key": "",
-                    "timer": 1.0,
+                    "combo_key": "",
+                    "combo_delay": 0.3,
+                    "pause": 5.0,
+                    "confirm_frames": 2,
                     "enabled": false,
-                    "use_pixel": false,
                     "pixel_coords": [
                         0,
                         0
@@ -91,9 +109,11 @@
                 },
                 {
                     "key": "",
-                    "timer": 1.0,
+                    "combo_key": "",
+                    "combo_delay": 0.3,
+                    "pause": 5.0,
+                    "confirm_frames": 2,
                     "enabled": false,
-                    "use_pixel": false,
                     "pixel_coords": [
                         0,
                         0
@@ -106,9 +126,11 @@
                 },
                 {
                     "key": "",
-                    "timer": 1.0,
+                    "combo_key": "",
+                    "combo_delay": 0.3,
+                    "pause": 5.0,
+                    "confirm_frames": 2,
                     "enabled": false,
-                    "use_pixel": false,
                     "pixel_coords": [
                         0,
                         0
@@ -119,8 +141,7 @@
                         0
                     ]
                 }
-            ],
-            "url": "https://maxroll.gg/poe2"
+            ]
         }
     }
-}
+}

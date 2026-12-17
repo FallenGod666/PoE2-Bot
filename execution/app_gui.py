@@ -1,17 +1,41 @@
+import copy
 import customtkinter as ctk
 import json
 import os
-import subprocess
 import sys
 import multiprocessing
+import webbrowser
 import pyautogui
 import keyboard
 import time
 import threading
 from tkinter import messagebox
-from pathlib import Path
 import tkinter as tk
-# from tkinterweb import HtmlFrame  # Removido por bugs de renderização
+
+try:
+    from app_paths import (
+        DEFAULT_BUILD_URL,
+        DEFAULT_PRESET_NAME,
+        get_app_data_dir,
+        get_config_path,
+    )
+    from screen_capture import (
+        is_valid_hp_color,
+        is_valid_mana_color,
+        sample_point_color,
+    )
+except ImportError:
+    from execution.app_paths import (
+        DEFAULT_BUILD_URL,
+        DEFAULT_PRESET_NAME,
+        get_app_data_dir,
+        get_config_path,
+    )
+    from execution.screen_capture import (
+        is_valid_hp_color,
+        is_valid_mana_color,
+        sample_point_color,
+    )
 
 # Configuração de caminhos para PyInstaller
 def resource_path(relative_path):
@@ -23,45 +47,20 @@ def resource_path(relative_path):
         base_path = os.path.abspath(".")
     return os.path.join(base_path, relative_path)
 
-CONFIG_FILE = "config.json" # Mantido no root para persistência fora do EXE se necessário
-# No entanto, se quisermos usar o do bundle se não existir:
-# CONFIG_FILE_PATH = resource_path("config.json")
+CONFIG_FILE = get_config_path()
 
 class PoEBotGUI(ctk.CTk):
     def __init__(self):
         super().__init__()
 
         self.title("PoE2 Bot")
-        # Removido self.geometry fixo para permitir auto-ajuste ao conteúdo
         self.resizable(True, True)
+        self.minsize(560, 360)
 
         self.bot_thread = None
         self.stop_event = None
-        # Tenta carregar config do diretório local primeiro (para persistência)
-        # Se não existir, o load_config lidará com isso
-        # Configuração de caminhos para PyInstaller
+        # Carrega/cria config exclusivamente em AppData\Roaming\Poe2-Bot
         self.config: dict = self.load_config()
-
-        # Browser Process Management
-        self.browser_process = None
-        self.is_browser_detached = False
-        temp_dir = os.path.join(os.getcwd(), ".tmp")
-        os.makedirs(temp_dir, exist_ok=True)
-        self.browser_url_file = os.path.join(temp_dir, "current_url.txt")
-        self.browser_state_file = os.path.join(temp_dir, "browser_state.txt")
-        
-        # Iniciar estado do browser
-        if not os.path.exists(self.browser_state_file):
-            with open(self.browser_state_file, "w") as f:
-                f.write("attached")
-        
-        try:
-            with open(self.browser_state_file, "r") as f:
-                state = f.read().strip()
-                if state == "detached":
-                    self.is_browser_detached = True
-        except:
-            pass
 
         # Configurar fechamento seguro
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -96,137 +95,219 @@ class PoEBotGUI(ctk.CTk):
         self.btn_delete_preset = ctk.CTkButton(self.frame_top, text="Excluir", width=80, command=self.delete_preset, fg_color="firebrick", hover_color="darkred")
         self.btn_delete_preset.grid(row=0, column=4, padx=(5, 20), pady=10)
 
-        # --- CONTEUDO PRINCIPAL (Ajustado para Row 1) ---
+        # --- CONTEUDO PRINCIPAL (Row 1) ---
+        # --- TELA BLOQUEADA DO PERFIL DEFAULT ---
+        self.frame_default_welcome = ctk.CTkFrame(self)
+        self.frame_default_welcome.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            self.frame_default_welcome,
+            text="PoE2 Bot",
+            font=ctk.CTkFont(size=24, weight="bold"),
+        ).pack(pady=(36, 8), padx=30)
+
+        ctk.CTkLabel(
+            self.frame_default_welcome,
+            text="O perfil 'Default' é apenas o modelo padrão inicial e não pode ser editado.",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color="#facc15",
+            wraplength=460,
+        ).pack(pady=(4, 8), padx=30)
+
+        ctk.CTkLabel(
+            self.frame_default_welcome,
+            text=(
+                "Para acessar todas as funcionalidades (Auto Poções de Vida e Mana, "
+                "Skills por Pixel/Combo e Link de Build), crie um novo perfil ou "
+                "selecione um perfil já criado acima."
+            ),
+            font=ctk.CTkFont(size=13),
+            justify="center",
+            wraplength=460,
+        ).pack(pady=(0, 22), padx=30)
+
+        self.btn_welcome_create = ctk.CTkButton(
+            self.frame_default_welcome,
+            text="+ Criar Novo Perfil",
+            width=220,
+            height=40,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="forestgreen",
+            hover_color="darkgreen",
+            command=self.add_preset,
+        )
+        self.btn_welcome_create.pack(pady=(0, 20))
+
+        ctk.CTkLabel(
+            self.frame_default_welcome,
+            text=f"Perfis salvos em: {get_app_data_dir()}",
+            font=ctk.CTkFont(size=11),
+            text_color="gray",
+        ).pack(pady=(0, 24), padx=20)
+
         # --- COLUNA ESQUERDA (Configurações Gerais) ---
         self.frame_left = ctk.CTkFrame(self)
         self.frame_left.grid(row=1, column=0, padx=20, pady=20, sticky="nsew")
         self.frame_left.grid_columnconfigure(0, weight=1)
 
         self.label_title = ctk.CTkLabel(self.frame_left, text="Controles Gerais", font=ctk.CTkFont(size=20, weight="bold"))
-        self.label_title.grid(row=0, column=0, padx=20, pady=20)
+        self.label_title.grid(row=0, column=0, padx=20, pady=(16, 4))
 
-        # Config de Vida
+        self.label_global_focus = ctk.CTkLabel(
+            self.frame_left,
+            text="🛡 Regra Global: Só atua com PoE2 focado",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#38bdf8",
+        )
+        self.label_global_focus.grid(row=1, column=0, padx=20, pady=(0, 8))
+
+        # --- Card VIDA (HP) ---
         self.frame_hp = ctk.CTkFrame(self.frame_left)
-        self.frame_hp.grid(row=1, column=0, padx=20, pady=10, sticky="ew")
-        
-        self.label_hp = ctk.CTkLabel(self.frame_hp, text="Tecla Vida:")
-        self.label_hp.pack(side="left", padx=10, pady=5)
-        self.entry_hp_key = ctk.CTkEntry(self.frame_hp, width=50)
-        self.entry_hp_key.pack(side="right", padx=10, pady=5)
+        self.frame_hp.grid(row=2, column=0, padx=20, pady=6, sticky="ew")
+
+        row_hp_top = ctk.CTkFrame(self.frame_hp, fg_color="transparent")
+        row_hp_top.pack(fill="x", padx=8, pady=(6, 2))
+        ctk.CTkLabel(row_hp_top, text="Vida (HP):", font=ctk.CTkFont(weight="bold")).pack(side="left", padx=(2, 6))
+        self.entry_hp_key = ctk.CTkEntry(row_hp_top, width=52)
+        self.entry_hp_key.pack(side="left", padx=4)
         self.entry_hp_key.configure(state="readonly", cursor="hand2")
         self.entry_hp_key.bind("<Button-1>", lambda e: self.start_hotkey_capture(self.entry_hp_key))
+        self.btn_capture_hp = ctk.CTkButton(
+            row_hp_top,
+            text="Cap. VIDA (H)",
+            width=110,
+            command=lambda: self.start_capture("hp"),
+            fg_color="forestgreen",
+            hover_color="darkgreen",
+        )
+        self.btn_capture_hp.pack(side="right", padx=2)
 
-        # Config de Mana
+        row_hp_opts = ctk.CTkFrame(self.frame_hp, fg_color="transparent")
+        row_hp_opts.pack(fill="x", padx=8, pady=(2, 6))
+        ctk.CTkLabel(row_hp_opts, text="Tempo de aguarde (s):").pack(side="left", padx=(2, 6))
+        self.entry_hp_cooldown = ctk.CTkEntry(row_hp_opts, width=65)
+        self.entry_hp_cooldown.pack(side="right", padx=2)
+
+        # --- Card MANA ---
         self.frame_mana = ctk.CTkFrame(self.frame_left)
-        self.frame_mana.grid(row=2, column=0, padx=20, pady=10, sticky="ew")
-        
-        self.label_mana = ctk.CTkLabel(self.frame_mana, text="Tecla Mana:")
-        self.label_mana.pack(side="left", padx=10, pady=5)
-        self.entry_mana_key = ctk.CTkEntry(self.frame_mana, width=50)
-        self.entry_mana_key.pack(side="right", padx=10, pady=5)
+        self.frame_mana.grid(row=3, column=0, padx=20, pady=6, sticky="ew")
+
+        row_mana_top = ctk.CTkFrame(self.frame_mana, fg_color="transparent")
+        row_mana_top.pack(fill="x", padx=8, pady=(6, 2))
+        ctk.CTkLabel(row_mana_top, text="Mana:     ", font=ctk.CTkFont(weight="bold")).pack(side="left", padx=(2, 6))
+        self.entry_mana_key = ctk.CTkEntry(row_mana_top, width=52)
+        self.entry_mana_key.pack(side="left", padx=4)
         self.entry_mana_key.configure(state="readonly", cursor="hand2")
         self.entry_mana_key.bind("<Button-1>", lambda e: self.start_hotkey_capture(self.entry_mana_key))
+        self.btn_capture_mana = ctk.CTkButton(
+            row_mana_top,
+            text="Cap. MANA (M)",
+            width=110,
+            command=lambda: self.start_capture("mana"),
+            fg_color="royalblue",
+            hover_color="darkblue",
+        )
+        self.btn_capture_mana.pack(side="right", padx=2)
 
-        # Config de Intervalo/Cooldown General
-        self.frame_interval = ctk.CTkFrame(self.frame_left)
-        self.frame_interval.grid(row=3, column=0, padx=20, pady=10, sticky="ew")
-        
-        self.label_interval = ctk.CTkLabel(self.frame_interval, text="Intervalo Global (s):")
-        self.label_interval.pack(side="left", padx=10, pady=5)
-        self.entry_interval = ctk.CTkEntry(self.frame_interval, width=80)
-        self.entry_interval.pack(side="right", padx=10, pady=5)
-
-        # Botões de Captura
-        self.frame_capture = ctk.CTkFrame(self.frame_left)
-        self.frame_capture.grid(row=4, column=0, padx=20, pady=10, sticky="ew")
-        
-        self.btn_capture_hp = ctk.CTkButton(self.frame_capture, text="Cap. VIDA (H)", command=lambda: self.start_capture("hp"), fg_color="forestgreen", hover_color="darkgreen")
-        self.btn_capture_hp.pack(side="left", padx=5, pady=10, expand=True)
-
-        self.btn_capture_mana = ctk.CTkButton(self.frame_capture, text="Cap. MANA (M)", command=lambda: self.start_capture("mana"), fg_color="royalblue", hover_color="darkblue")
-        self.btn_capture_mana.pack(side="right", padx=5, pady=10, expand=True)
+        row_mana_opts = ctk.CTkFrame(self.frame_mana, fg_color="transparent")
+        row_mana_opts.pack(fill="x", padx=8, pady=(2, 6))
+        ctk.CTkLabel(row_mana_opts, text="Tempo de aguarde (s):").pack(side="left", padx=(2, 6))
+        self.entry_mana_cooldown = ctk.CTkEntry(row_mana_opts, width=65)
+        self.entry_mana_cooldown.pack(side="right", padx=2)
 
         # Botão Salvar
         self.btn_save = ctk.CTkButton(self.frame_left, text="Salvar Todas Configs", command=self.save_config)
-        self.btn_save.grid(row=5, column=0, padx=20, pady=10, sticky="ew")
+        self.btn_save.grid(row=4, column=0, padx=20, pady=(10, 6), sticky="ew")
 
         # Botão Start/Stop
         self.btn_start = ctk.CTkButton(self.frame_left, text="INICIAR BOT", command=self.toggle_bot, font=ctk.CTkFont(weight="bold"), fg_color="firebrick", hover_color="darkred")
-        self.btn_start.grid(row=6, column=0, padx=20, pady=20, sticky="ew")
+        self.btn_start.grid(row=5, column=0, padx=20, pady=(8, 6), sticky="ew")
 
-        self.status_label = ctk.CTkLabel(self.frame_left, text="Status: Pronto", text_color="gray")
-        self.status_label.grid(row=7, column=0, padx=20, pady=5)
+        self.status_label = ctk.CTkLabel(self.frame_left, text="Status: Pronto", text_color="gray", wraplength=300)
+        self.status_label.grid(row=6, column=0, padx=20, pady=4)
 
         # Painel Informativo de Teclas
         self.frame_info = ctk.CTkFrame(self.frame_left, fg_color="transparent")
-        self.frame_info.grid(row=8, column=0, padx=20, pady=10, sticky="ew")
+        self.frame_info.grid(row=7, column=0, padx=20, pady=6, sticky="ew")
         
         info_text = (
-            "Atalhos de Captura:\n"
-            "• Tecla [H]: Captura VIDA\n"
-            "• Tecla [M]: Captura MANA\n"
-            "• Tecla [P]: Captura PIXEL Skill\n\n"
-            "Atalho Global:\n"
-            "• Tecla [END]: Ligar/Desligar Bot"
+            "Atalhos:\n"
+            "• [H]: Captura VIDA (globo cheio)\n"
+            "• [M]: Captura MANA (globo cheio)\n"
+            "• [P]: Captura PIXEL Skill (habilidade pronta)\n"
+            "• [ESC]: Limpa campo de tecla selecionado\n"
+            "• [END]: Ligar/Desligar Bot"
         )
         self.label_info = ctk.CTkLabel(self.frame_info, text=info_text, justify="left", font=ctk.CTkFont(size=12))
-        self.label_info.pack(padx=10, pady=10)
+        self.label_info.pack(padx=10, pady=4)
 
-        # Registrar Hotkey Global (Apenas uma vez)
+        # Registrar Hotkey Global (Apenas uma vez, thread-safe)
         try:
-            keyboard.add_hotkey('end', self.toggle_bot)
+            keyboard.add_hotkey('end', lambda: self.after(0, self.toggle_bot))
         except Exception as e:
             print(f"Erro ao registrar hotkey: {e}")
 
-        # --- COLUNA DIREITA (Magias) ---
+        # --- COLUNA DIREITA (Magias por Pixel + Pausa + Combo) ---
         self.frame_right = ctk.CTkFrame(self)
         self.frame_right.grid(row=1, column=1, padx=20, pady=20, sticky="nsew")
         self.frame_right.grid_columnconfigure(0, weight=1)
 
-        self.label_skills_title = ctk.CTkLabel(self.frame_right, text="Magias (Skill Timers)", font=ctk.CTkFont(size=18, weight="bold"))
-        self.label_skills_title.grid(row=0, column=0, padx=20, pady=20)
+        self.label_skills_title = ctk.CTkLabel(
+            self.frame_right,
+            text="Magias (Pixel + Pausa + Combo)",
+            font=ctk.CTkFont(size=18, weight="bold"),
+        )
+        self.label_skills_title.grid(row=0, column=0, padx=20, pady=(16, 8))
 
         self.frame_skills_list = ctk.CTkFrame(self.frame_right)
-        self.frame_skills_list.grid(row=1, column=0, padx=20, pady=10, sticky="nsew")
-        self.frame_skills_list.grid_columnconfigure(1, weight=1)
-        self.frame_skills_list.grid_columnconfigure(2, weight=1)
+        self.frame_skills_list.grid(row=1, column=0, padx=20, pady=8, sticky="nsew")
+        self.frame_skills_list.grid_columnconfigure(0, weight=1)
 
         self.skill_entries = []
+
+        # --- LINK DA BUILD (Abaixo das Skills — abre no navegador padrão do usuário) ---
+        self.frame_build = ctk.CTkFrame(self.frame_right)
+        self.frame_build.grid(row=2, column=0, padx=20, pady=(10, 16), sticky="ew")
+
+        self.label_build_title = ctk.CTkLabel(
+            self.frame_build,
+            text="Link da Build (por perfil)",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        )
+        self.label_build_title.pack(anchor="w", padx=12, pady=(10, 4))
+
+        self.entry_build_url = ctk.CTkEntry(
+            self.frame_build,
+            placeholder_text="Cole aqui o link da build (ex: https://poe.ninja/poe2/builds)",
+        )
+        self.entry_build_url.pack(fill="x", padx=12, pady=(0, 8))
+
+        build_btns = ctk.CTkFrame(self.frame_build, fg_color="transparent")
+        build_btns.pack(fill="x", padx=12, pady=(0, 10))
+
+        self.btn_save_build_url = ctk.CTkButton(
+            build_btns,
+            text="💾 Salvar Link de Build",
+            command=self.save_build_url,
+            fg_color="forestgreen",
+            hover_color="darkgreen",
+        )
+        self.btn_save_build_url.pack(side="left", expand=True, fill="x", padx=(0, 5))
+
+        self.btn_open_build = ctk.CTkButton(
+            build_btns,
+            text="🌐 Abrir Build",
+            command=self.open_build_url,
+            fg_color="royalblue",
+            hover_color="darkblue",
+        )
+        self.btn_open_build.pack(side="right", expand=True, fill="x", padx=(5, 0))
         
         # Registrar cliques fora para desfocar entries
         self.bind_all("<Button-1>", self._on_any_click)
 
-        # O preenchimento das skills agora acontece no refresh_ui() ou init
+        # Preencher todos os widgets com o perfil ativo
         self.refresh_ui()
-
-        # --- WEB VIEW (Abaixo das Skills) ---
-        self.frame_webview = ctk.CTkFrame(self.frame_right)
-        self.frame_webview.grid(row=2, column=0, padx=20, pady=10, sticky="nsew")
-        self.frame_right.grid_rowconfigure(2, weight=1)
-
-        # Controles do Browser
-        self.browser_controls = ctk.CTkFrame(self.frame_webview)
-        self.browser_controls.pack(fill="x", padx=5, pady=2)
-
-        self.btn_home = ctk.CTkButton(self.browser_controls, text="🏠 Home", height=24, width=80, command=self.reset_browser)
-        self.btn_home.pack(side="left", padx=5)
-
-        detach_text = "🔒 Anexar" if self.is_browser_detached else "🔓 Desprender"
-        self.btn_detach = ctk.CTkButton(self.browser_controls, text=detach_text, height=24, width=100, command=self.toggle_browser_detach)
-        self.btn_detach.pack(side="left", padx=5)
-
-        self.btn_save_url = ctk.CTkButton(self.browser_controls, text="💾 Salvar URL p/ Perfil", height=24, width=140, command=self.save_config)
-        self.btn_save_url.pack(side="right", padx=5)
-
-        # Container para o Browser (HWND será pego daqui)
-        self.browser_container = tk.Frame(self.frame_webview, bg="black")
-        self.browser_container.pack(fill="both", expand=True, padx=5, pady=5)
-        
-        # Iniciar Browser após a janela ser montada
-        self.after(500, self.start_browser)
-        
-        # Bind de Redimensionamento
-        self.browser_container.bind("<Configure>", self.on_browser_resize)
 
     def _on_any_click(self, event):
         """Desfoca o widget atual se o clique for fora de um campo de entrada."""
@@ -249,13 +330,15 @@ class PoEBotGUI(ctk.CTk):
         widget.insert(0, "...")
         widget.focus_set()
         
-        # Bind temporário para capturar qualquer tecla ou botão do mouse
+        # Bind temporário para capturar qualquer tecla ou botão do mouse (ESC limpa)
         def on_key(event):
             key = event.keysym
-            # Mapeamento amigável para algumas teclas
+            if key == "Escape":
+                finalize_capture("")
+                return "break"
             mapping = {
                 "Return": "enter", "space": "space", "BackSpace": "backspace", "Tab": "tab",
-                "Escape": "esc", "Control_L": "ctrl", "Control_R": "ctrl", "Shift_L": "shift",
+                "Control_L": "ctrl", "Control_R": "ctrl", "Shift_L": "shift",
                 "Shift_R": "shift", "Alt_L": "alt", "Alt_R": "alt"
             }
             if key in mapping: key = mapping[key]
@@ -311,38 +394,90 @@ class PoEBotGUI(ctk.CTk):
             
         widget.set(values[new_idx])
 
-    def load_config(self):
-        default_preset_data = {
-            "hp": {"coords": [0, 0], "color": [0, 0, 0], "key": "1"},
-            "mana": {"coords": [0, 0], "color": [0, 0, 0], "key": "2"},
+    def is_default_preset(self, name=None):
+        """Retorna True se o perfil informado (ou o ativo) for o perfil Default protegido."""
+        target = self.config.get("active_preset", DEFAULT_PRESET_NAME) if name is None else name
+        return str(target).strip().lower() == DEFAULT_PRESET_NAME.lower()
+
+    @staticmethod
+    def _make_default_preset_data():
+        """Retorna a estrutura limpa padrão de um novo perfil."""
+        skills = [
+            {
+                "key": "",
+                "combo_key": "",
+                "combo_delay": 0.3,
+                "pause": 5.0,
+                "confirm_frames": 2,
+                "enabled": False,
+                "pixel_coords": [0, 0],
+                "pixel_color": [0, 0, 0],
+            }
+            for _ in range(6)
+        ]
+        return {
+            "hp": {
+                "coords": [0, 0],
+                "color": [0, 0, 0],
+                "key": "1",
+                "cooldown": 1.0,
+                "confirm_frames": 2,
+                "tolerance": 45,
+                "sample_radius": 3,
+            },
+            "mana": {
+                "coords": [0, 0],
+                "color": [0, 0, 0],
+                "key": "2",
+                "cooldown": 2.0,
+                "confirm_frames": 2,
+                "tolerance": 45,
+                "sample_radius": 3,
+            },
             "interval": 0.1,
             "cooldown": 1.0,
-            "skills": []
+            "debug_mode": False,
+            "url": DEFAULT_BUILD_URL,
+            "skills": skills,
         }
-        
+
+    def _ordered_preset_names(self):
+        """Mantém 'Default' sempre em primeiro lugar na lista de perfis."""
+        names = list(self.config["presets"].keys())
+        ordered = [DEFAULT_PRESET_NAME] if DEFAULT_PRESET_NAME in names else []
+        ordered.extend(n for n in names if n != DEFAULT_PRESET_NAME)
+        return ordered
+
+    def _write_config_file(self):
+        """Persiste self.config em AppData\\Roaming\\Poe2-Bot\\config.json."""
+        config_path = get_config_path()
+        with open(config_path, "w", encoding="utf-8") as f:
+            json.dump(self.config, f, indent=4)
+
+    def load_config(self):
+        default_preset_data = self._make_default_preset_data()
+
         config_root = {
-            "active_preset": "Default",
+            "active_preset": DEFAULT_PRESET_NAME,
             "presets": {
-                "Default": default_preset_data
+                DEFAULT_PRESET_NAME: default_preset_data
             }
         }
 
-        if os.path.exists(CONFIG_FILE):
+        config_path = get_config_path()
+        file_existed = os.path.exists(config_path)
+
+        if file_existed:
             try:
-                with open(CONFIG_FILE, 'r') as f:
+                with open(config_path, "r", encoding="utf-8") as f:
                     loaded = json.load(f)
-                    
+
                     if isinstance(loaded, dict):
-                        # Migração do formato antigo (se não houver "presets")
                         if "presets" not in loaded:
-                            config_root["presets"]["Default"] = loaded
-                            preset_data = config_root["presets"]["Default"]
-                            if isinstance(preset_data, dict):
-                                self._fix_skill_fields(preset_data)
+                            # Formato legado sem chave presets: mantém Default limpo
+                            pass
                         else:
-                            # Mesclagem segura: garante que active_preset e presets existam
                             config_root.update(loaded)
-                            
                             presets_dict = config_root.get("presets", {})
                             if isinstance(presets_dict, dict):
                                 for p_name in presets_dict:
@@ -351,90 +486,160 @@ class PoEBotGUI(ctk.CTk):
                                         self._fix_skill_fields(p_val)
             except Exception as e:
                 print(f"Erro ao carregar config: {e}")
-        
-        # Garantia final de estrutura
-        if not isinstance(config_root, dict): config_root = {} # Should not happen
-        if "active_preset" not in config_root: config_root["active_preset"] = "Default"
-        
+
+        # Garantia final de estrutura e integridade do Default
+        if not isinstance(config_root, dict):
+            config_root = {}
+        if "active_preset" not in config_root:
+            config_root["active_preset"] = DEFAULT_PRESET_NAME
+
         presets = config_root.get("presets")
         if not isinstance(presets, dict):
-            config_root["presets"] = {"Default": default_preset_data}
-            presets = config_root["presets"]
-        
-        for p_name in presets:
-            p_data = presets[p_name]
+            presets = {}
+            config_root["presets"] = presets
+
+        # O perfil Default é sempre mantido intacto no padrão limpo
+        presets[DEFAULT_PRESET_NAME] = self._make_default_preset_data()
+
+        for p_name, p_data in presets.items():
             if isinstance(p_data, dict):
+                self._fix_skill_fields(p_data)
                 if "url" not in p_data:
-                    p_data["url"] = "https://maxroll.gg/poe2"
+                    p_data["url"] = DEFAULT_BUILD_URL
 
         if config_root["active_preset"] not in presets:
-            config_root["active_preset"] = list(presets.keys())[0]
+            config_root["active_preset"] = DEFAULT_PRESET_NAME
+
+        # Primeiro uso no PC: cria e salva o arquivo inicial em AppData\Roaming\Poe2-Bot
+        if not file_existed:
+            try:
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(config_root, f, indent=4)
+            except Exception as e:
+                print(f"Erro ao criar config inicial: {e}")
 
         return config_root
 
     def _fix_skill_fields(self, data):
         """Garante que todos os campos necessários existem no dicionário de um preset."""
+        if "hp" not in data or not isinstance(data["hp"], dict):
+            data["hp"] = {"coords": [0, 0], "color": [0, 0, 0], "key": "1"}
+        if "mana" not in data or not isinstance(data["mana"], dict):
+            data["mana"] = {"coords": [0, 0], "color": [0, 0, 0], "key": "2"}
+
+        hp = data["hp"]
+        if "cooldown" not in hp:
+            hp["cooldown"] = float(data.get("cooldown", 1.0))
+        if "confirm_frames" not in hp:
+            hp["confirm_frames"] = 2
+        if "tolerance" not in hp:
+            hp["tolerance"] = 45
+        if "sample_radius" not in hp:
+            hp["sample_radius"] = 3
+
+        mana = data["mana"]
+        if "cooldown" not in mana:
+            mana["cooldown"] = max(float(data.get("cooldown", 1.0)), 2.0)
+        if "confirm_frames" not in mana:
+            mana["confirm_frames"] = 2
+        if "tolerance" not in mana:
+            mana["tolerance"] = 45
+        if "sample_radius" not in mana:
+            mana["sample_radius"] = 3
+
+        if "debug_mode" not in data:
+            data["debug_mode"] = bool(data.get("debug_mana", False))
+
         if "skills" not in data or not isinstance(data["skills"], list):
             data["skills"] = []
         
         skills = data["skills"]
         while len(skills) < 6:
-            skills.append({"key": "", "timer": 1, "enabled": False, "use_pixel": False, "pixel_coords": [0,0], "pixel_color": [0,0,0]})
+            skills.append({
+                "key": "",
+                "combo_key": "",
+                "combo_delay": 0.3,
+                "pause": 5.0,
+                "confirm_frames": 2,
+                "enabled": False,
+                "pixel_coords": [0, 0],
+                "pixel_color": [0, 0, 0],
+            })
         
         for s in skills:
+            if "key" not in s: s["key"] = ""
+            if "combo_key" not in s: s["combo_key"] = ""
+            if "combo_delay" not in s: s["combo_delay"] = 0.3
+            if "pause" not in s: s["pause"] = float(s.get("timer", 5.0))
+            if "confirm_frames" not in s: s["confirm_frames"] = 2
             if "enabled" not in s: s["enabled"] = False
-            if "use_pixel" not in s: s["use_pixel"] = False
-            if "pixel_coords" not in s: s["pixel_coords"] = [0,0]
-            if "pixel_color" not in s: s["pixel_color"] = [0,0,0]
-            if "timer" not in s: s["timer"] = 1
+            if "pixel_coords" not in s: s["pixel_coords"] = [0, 0]
+            if "pixel_color" not in s: s["pixel_color"] = [0, 0, 0]
 
     def save_config(self, notify=True):
         try:
-            # Pegar dados da UI e salvar no preset ativo
             active_name = self.config["active_preset"]
+
+            # Nunca sobrescreve o perfil Default com dados dos widgets
+            if self.is_default_preset(active_name):
+                self.config["presets"][DEFAULT_PRESET_NAME] = self._make_default_preset_data()
+                self._write_config_file()
+                return True
+
             data = self.config["presets"][active_name]
             
             data["hp"]["key"] = self.entry_hp_key.get()
             data["mana"]["key"] = self.entry_mana_key.get()
             
-            interval_val = self.entry_interval.get().replace(",", ".")
+            hp_cd_val = self.entry_hp_cooldown.get().replace(",", ".")
             try:
-                data["cooldown"] = float(interval_val)
+                hp_cd = max(0.1, float(hp_cd_val))
             except ValueError:
-                data["cooldown"] = 1.0
+                hp_cd = 1.0
+            data["hp"]["cooldown"] = hp_cd
+            data["cooldown"] = hp_cd
+            data["hp"]["confirm_frames"] = 2
+
+            mana_cd_val = self.entry_mana_cooldown.get().replace(",", ".")
+            try:
+                data["mana"]["cooldown"] = max(0.1, float(mana_cd_val))
+            except ValueError:
+                data["mana"]["cooldown"] = 2.0
+            data["mana"]["confirm_frames"] = 2
+
+            data["debug_mode"] = False
             
             new_skills = []
             for i, entries in enumerate(self.skill_entries):
-                key_val = entries["entry_key"].get()
-                timer_val = entries["entry_timer"].get().replace(",", ".")
-                
+                key_val = entries["entry_key"].get().strip()
+                combo_key_val = entries["entry_combo_key"].get().strip()
+
+                delay_val = entries["entry_combo_delay"].get().replace(",", ".")
                 try:
-                    timer_float = float(timer_val)
+                    delay_float = max(0.0, float(delay_val))
                 except ValueError:
-                    timer_float = 1.0
+                    delay_float = 0.3
+
+                pause_val = entries["entry_pause"].get().replace(",", ".")
+                try:
+                    pause_float = max(0.0, float(pause_val))
+                except ValueError:
+                    pause_float = 5.0
                 
                 new_skills.append({
                     "key": key_val,
-                    "timer": timer_float,
+                    "combo_key": combo_key_val,
+                    "combo_delay": delay_float,
+                    "pause": pause_float,
+                    "confirm_frames": 2,
                     "enabled": entries["switch_var"].get() == "on",
-                    "use_pixel": entries["pixel_var"].get(),
                     "pixel_coords": entries["pixel_coords"],
-                    "pixel_color": entries["pixel_color"]
+                    "pixel_color": entries["pixel_color"],
                 })
             data["skills"] = new_skills
-            
-            # Salvar URL atual do webview (lendo do arquivo temporário)
-            try:
-                if os.path.exists(self.browser_url_file):
-                    with open(self.browser_url_file, "r") as f:
-                        current_url = f.read().strip()
-                        if current_url:
-                            data["url"] = current_url
-            except Exception as e:
-                print(f"Erro ao capturar URL: {e}")
+            data["url"] = self._normalize_url(self.entry_build_url.get())
 
-            with open(CONFIG_FILE, 'w') as f:
-                json.dump(self.config, f, indent=4)
+            self._write_config_file()
             
             if notify:
                 self.status_label.configure(text=f"Status: Config ({active_name}) salva!", text_color="green")
@@ -443,153 +648,250 @@ class PoEBotGUI(ctk.CTk):
             self.status_label.configure(text=f"Status: Erro ao salvar ({e})", text_color="red")
             return False
 
+    def _update_workspace_visibility(self):
+        """Exibe apenas a tela inicial quando Default estiver ativo; libera o app em perfis personalizados."""
+        if self.is_default_preset():
+            self._stop_bot()
+            self.frame_left.grid_remove()
+            self.frame_right.grid_remove()
+            self.frame_default_welcome.grid(row=1, column=0, columnspan=2, padx=20, pady=20, sticky="nsew")
+            self.btn_rename_preset.configure(state="disabled")
+            self.btn_delete_preset.configure(state="disabled")
+        else:
+            self.frame_default_welcome.grid_remove()
+            self.frame_left.grid(row=1, column=0, padx=20, pady=20, sticky="nsew")
+            self.frame_right.grid(row=1, column=1, padx=20, pady=20, sticky="nsew")
+            self.btn_rename_preset.configure(state="normal")
+            self.btn_delete_preset.configure(state="normal")
+
+        # Auto-ajusta o tamanho da janela quando o conteúdo muda
+        self.update_idletasks()
+        req_w = self.winfo_reqwidth()
+        req_h = self.winfo_reqheight()
+        if req_w > 0 and req_h > 0:
+            self.geometry(f"{max(req_w, 560)}x{max(req_h, 360)}")
+
     def refresh_ui(self):
         """Atualiza todos os widgets da UI com os dados do preset ativo."""
+        self.preset_list = self._ordered_preset_names()
+        self.combo_presets.configure(values=self.preset_list)
+        self.combo_presets.set(self.config["active_preset"])
+
+        if self.is_default_preset():
+            self._update_workspace_visibility()
+            return
+
         data = self.get_current_preset_data()
+        self._fix_skill_fields(data)
         
+        hp_cfg = data.get("hp", {})
+        mana_cfg = data.get("mana", {})
+
         # HP/Mana Keys
         self.entry_hp_key.configure(state="normal")
         self.entry_hp_key.delete(0, "end")
-        self.entry_hp_key.insert(0, data.get("hp", {}).get("key", "1"))
+        self.entry_hp_key.insert(0, hp_cfg.get("key", "1"))
         self.entry_hp_key.configure(state="readonly")
         
         self.entry_mana_key.configure(state="normal")
         self.entry_mana_key.delete(0, "end")
-        self.entry_mana_key.insert(0, data.get("mana", {}).get("key", "2"))
+        self.entry_mana_key.insert(0, mana_cfg.get("key", "2"))
         self.entry_mana_key.configure(state="readonly")
         
-        # Interval
-        self.entry_interval.delete(0, "end")
-        self.entry_interval.insert(0, str(data.get("cooldown", 1.0)))
+        # Tempo de aguarde Vida e Mana (confirmação padronizada em 2 leituras)
+        self.entry_hp_cooldown.delete(0, "end")
+        self.entry_hp_cooldown.insert(0, str(hp_cfg.get("cooldown", data.get("cooldown", 1.0))))
+
+        self.entry_mana_cooldown.delete(0, "end")
+        self.entry_mana_cooldown.insert(0, str(mana_cfg.get("cooldown", max(float(data.get("cooldown", 1.0)), 2.0))))
+
+        # Link da Build do perfil ativo
+        self.entry_build_url.delete(0, "end")
+        saved_url = data.get("url", "")
+        if saved_url:
+            self.entry_build_url.insert(0, saved_url)
         
-        # Skills
-        # Limpar frames antigos se existirem
+        # Skills (Pixel + Pausa + Combo)
         for child in self.frame_skills_list.winfo_children():
             child.destroy()
             
         self.skill_entries = []
         skills_data = data.get("skills", [])
-        if not isinstance(skills_data, list):
-            skills_data = []
-            
-        # Garantir que temos 6 skills para a UI
-        while len(skills_data) < 6:
-            skills_data.append({"key": "", "timer": 1, "enabled": False, "use_pixel": False, "pixel_coords": [0,0], "pixel_color": [0,0,0]})
-        
+
+        # Cabeçalho das colunas de Skills
+        header_frame = ctk.CTkFrame(self.frame_skills_list, fg_color="transparent")
+        header_frame.grid(row=0, column=0, padx=5, pady=(4, 2), sticky="ew")
+        header_font = ctk.CTkFont(size=11, weight="bold")
+        ctk.CTkLabel(header_frame, text="Slot", width=30, font=header_font).pack(side="left", padx=2)
+        ctk.CTkLabel(header_frame, text="On", width=44, font=header_font).pack(side="left", padx=2)
+        ctk.CTkLabel(header_frame, text="Skill 1", width=48, font=header_font).pack(side="left", padx=2)
+        ctk.CTkLabel(header_frame, text="+Combo", width=48, font=header_font).pack(side="left", padx=2)
+        ctk.CTkLabel(header_frame, text="Delay(s)", width=50, font=header_font).pack(side="left", padx=2)
+        ctk.CTkLabel(header_frame, text="Pausa(s)", width=55, font=header_font).pack(side="left", padx=2)
+        ctk.CTkLabel(header_frame, text="Pixel", width=58, font=header_font).pack(side="left", padx=2)
+
         for i in range(6):
             skill = skills_data[i]
             row_frame = ctk.CTkFrame(self.frame_skills_list)
-            row_frame.grid(row=i, column=0, columnspan=4, padx=5, pady=2, sticky="ew")
+            row_frame.grid(row=i + 1, column=0, padx=5, pady=2, sticky="ew")
             
             lbl = ctk.CTkLabel(row_frame, text=f"S{i+1}:", width=30)
             lbl.pack(side="left", padx=2)
             
             switch_var = ctk.StringVar(value="on" if skill.get("enabled", False) else "off")
-            switch = ctk.CTkSwitch(row_frame, text="", variable=switch_var, onvalue="on", offvalue="off", progress_color="green", button_color="red", button_hover_color="darkred")
+            switch = ctk.CTkSwitch(
+                row_frame,
+                text="",
+                width=42,
+                variable=switch_var,
+                onvalue="on",
+                offvalue="off",
+                progress_color="green",
+                button_color="red",
+                button_hover_color="darkred",
+            )
             if skill.get("enabled", False): switch.select()
             switch.pack(side="left", padx=2)
             
-            entry_key = ctk.CTkEntry(row_frame, width=40, placeholder_text="Key")
+            entry_key = ctk.CTkEntry(row_frame, width=48, placeholder_text="S1")
             entry_key.insert(0, skill.get("key", ""))
             entry_key.pack(side="left", padx=2)
             entry_key.configure(state="readonly", cursor="hand2")
             entry_key.bind("<Button-1>", lambda e, w=entry_key: self.start_hotkey_capture(w))
+
+            entry_combo_key = ctk.CTkEntry(row_frame, width=48, placeholder_text="+S2")
+            entry_combo_key.insert(0, skill.get("combo_key", ""))
+            entry_combo_key.pack(side="left", padx=2)
+            entry_combo_key.configure(state="readonly", cursor="hand2")
+            entry_combo_key.bind("<Button-1>", lambda e, w=entry_combo_key: self.start_hotkey_capture(w))
+
+            entry_combo_delay = ctk.CTkEntry(row_frame, width=50)
+            entry_combo_delay.insert(0, str(skill.get("combo_delay", 0.3)))
+            entry_combo_delay.pack(side="left", padx=2)
             
-            entry_timer = ctk.CTkEntry(row_frame, width=80)
-            entry_timer.insert(0, str(skill.get("timer", 1.0)))
-            entry_timer.pack(side="left", padx=2)
+            entry_pause = ctk.CTkEntry(row_frame, width=55)
+            entry_pause.insert(0, str(skill.get("pause", skill.get("timer", 5.0))))
+            entry_pause.pack(side="left", padx=2)
 
-            pixel_var = ctk.BooleanVar(value=skill.get("use_pixel", False))
-            pixel_switch = ctk.CTkCheckBox(row_frame, text="Pixel", variable=pixel_var, width=20)
-            pixel_switch.pack(side="left", padx=5)
-
-            btn_pixel = ctk.CTkButton(row_frame, text="Cap", width=40, command=lambda idx=i: self.start_skill_pixel_capture(idx), fg_color="purple", hover_color="indigo")
+            p_coords = skill.get("pixel_coords", [0, 0])
+            has_pixel = isinstance(p_coords, list) and len(p_coords) == 2 and p_coords != [0, 0]
+            btn_pixel = ctk.CTkButton(
+                row_frame,
+                text="Cap ✓" if has_pixel else "Cap",
+                width=58,
+                command=lambda idx=i: self.start_skill_pixel_capture(idx),
+                fg_color="#0f766e" if has_pixel else "purple",
+                hover_color="#115e59" if has_pixel else "indigo",
+            )
             btn_pixel.pack(side="left", padx=2)
             
             self.skill_entries.append({
                 "switch_var": switch_var,
                 "entry_key": entry_key,
-                "entry_timer": entry_timer,
-                "pixel_var": pixel_var,
-                "pixel_coords": skill.get("pixel_coords", [0, 0]),
-                "pixel_color": skill.get("pixel_color", [0, 0, 0])
+                "entry_combo_key": entry_combo_key,
+                "entry_combo_delay": entry_combo_delay,
+                "entry_pause": entry_pause,
+                "btn_pixel": btn_pixel,
+                "confirm_frames": skill.get("confirm_frames", 2),
+                "pixel_coords": p_coords,
+                "pixel_color": skill.get("pixel_color", [0, 0, 0]),
             })
+
+        self._update_workspace_visibility()
 
     def switch_preset(self, new_name):
         """Troca o preset ativo e recarrega a UI."""
-        # Salva o atual antes de trocar
-        self.save_config(notify=False)
+        if new_name == self.config["active_preset"]:
+            return
+        if not self.is_default_preset():
+            self.save_config(notify=False)
+        self._stop_bot()
         self.config["active_preset"] = new_name
+        self._write_config_file()
         self.refresh_ui()
-        
-        # Atualizar Webview (Reinicia com nova URL)
-        self.start_browser()
-        
-        self.status_label.configure(text=f"Status: Perfil '{new_name}' carregado.", text_color="royalblue")
+        if not self.is_default_preset():
+            self.status_label.configure(text=f"Status: Perfil '{new_name}' carregado.", text_color="royalblue")
 
     def add_preset(self):
-        """Cria um novo preset."""
+        """Cria um novo preset personalizado."""
         dialog = ctk.CTkInputDialog(text="Nome do novo perfil:", title="Novo Perfil")
-        name = dialog.get_input()
-        if name:
-            if name in self.config["presets"]:
-                messagebox.showerror("Erro", "Já existe um perfil com esse nome.")
-                return
-            
-            # Copia o atual para o novo
-            current_data = self.get_current_preset_data()
-            import copy
-            self.config["presets"][name] = copy.deepcopy(current_data)
-            self.config["active_preset"] = name
-            
-            # Atualiza ComboBox
-            self.preset_list = list(self.config["presets"].keys())
-            self.combo_presets.configure(values=self.preset_list)
-            self.combo_presets.set(name)
-            
-            self.refresh_ui()
-            self.save_config()
+        raw_name = dialog.get_input()
+        if raw_name is None:
+            return
+        name = raw_name.strip()
+        if not name:
+            messagebox.showwarning("Aviso", "Informe um nome válido para o perfil.")
+            return
+
+        existing_lower = {k.lower() for k in self.config["presets"].keys()}
+        if name.lower() == DEFAULT_PRESET_NAME.lower():
+            messagebox.showerror("Erro", "O nome 'Default' é reservado ao modelo padrão.")
+            return
+        if name.lower() in existing_lower:
+            messagebox.showerror("Erro", "Já existe um perfil com esse nome.")
+            return
+
+        if not self.is_default_preset():
+            self.save_config(notify=False)
+            new_data = copy.deepcopy(self.get_current_preset_data())
+        else:
+            new_data = self._make_default_preset_data()
+
+        self._stop_bot()
+        self.config["presets"][name] = new_data
+        self.config["active_preset"] = name
+
+        self.refresh_ui()
+        self.save_config()
 
     def rename_preset(self):
-        """Renomeia o preset ativo."""
+        """Renomeia o preset ativo (bloqueado no Default)."""
         old_name = self.config["active_preset"]
+        if self.is_default_preset(old_name):
+            messagebox.showwarning("Aviso", "O perfil 'Default' não pode ser renomeado.")
+            return
+
         dialog = ctk.CTkInputDialog(text=f"Novo nome para '{old_name}':", title="Renomear Perfil")
-        new_name = dialog.get_input()
-        
-        if new_name and new_name != old_name:
-            if new_name in self.config["presets"]:
-                messagebox.showerror("Erro", "Já existe um perfil com esse nome.")
-                return
-            
-            self.config["presets"][new_name] = self.config["presets"].pop(old_name)
-            self.config["active_preset"] = new_name
-            
-            # Atualiza ComboBox
-            self.preset_list = list(self.config["presets"].keys())
-            self.combo_presets.configure(values=self.preset_list)
-            self.combo_presets.set(new_name)
-            
-            self.save_config()
+        raw_name = dialog.get_input()
+        if raw_name is None:
+            return
+        new_name = raw_name.strip()
+        if not new_name or new_name == old_name:
+            return
+
+        existing_lower = {k.lower() for k in self.config["presets"].keys()}
+        if new_name.lower() == DEFAULT_PRESET_NAME.lower():
+            messagebox.showerror("Erro", "O nome 'Default' é reservado ao modelo padrão.")
+            return
+        if new_name.lower() in existing_lower:
+            messagebox.showerror("Erro", "Já existe um perfil com esse nome.")
+            return
+
+        self.config["presets"][new_name] = self.config["presets"].pop(old_name)
+        self.config["active_preset"] = new_name
+
+        self.preset_list = self._ordered_preset_names()
+        self.combo_presets.configure(values=self.preset_list)
+        self.combo_presets.set(new_name)
+
+        self.save_config()
 
     def delete_preset(self):
-        """Exclui o preset ativo."""
+        """Exclui o preset ativo (bloqueado no Default)."""
         name = self.config["active_preset"]
-        if len(self.config["presets"]) <= 1:
-            messagebox.showwarning("Aviso", "Você deve ter pelo menos um perfil.")
+        if self.is_default_preset(name):
+            messagebox.showwarning("Aviso", "O perfil 'Default' não pode ser excluído.")
             return
-            
+
         if messagebox.askyesno("Confirmar", f"Deseja excluir o perfil '{name}'?"):
-            self.config["presets"].pop(name)
-            # Switch para o primeiro disponível
-            self.config["active_preset"] = list(self.config["presets"].keys())[0]
-            
-            # Atualiza ComboBox
-            self.preset_list = list(self.config["presets"].keys())
-            self.combo_presets.configure(values=self.preset_list)
-            self.combo_presets.set(self.config["active_preset"])
-            
+            self._stop_bot()
+            self.config["presets"].pop(name, None)
+
+            remaining_custom = [k for k in self.config["presets"].keys() if k != DEFAULT_PRESET_NAME]
+            self.config["active_preset"] = remaining_custom[0] if remaining_custom else DEFAULT_PRESET_NAME
+
+            self._write_config_file()
             self.refresh_ui()
-            self.save_config()
 
     def start_capture(self, target):
         key = 'h' if target == 'hp' else 'm'
@@ -604,46 +906,80 @@ class PoEBotGUI(ctk.CTk):
         while True:
             if keyboard.is_pressed(key):
                 x, y = pyautogui.position()
-                time.sleep(0.1)
-                
-                # Prevenção de OSError: verificar se está dentro da tela
-                screen_w, screen_h = pyautogui.size()
-                if 0 <= x < screen_w and 0 <= y < screen_h:
-                    try:
-                        color = pyautogui.pixel(x, y)
-                    except:
-                        color = (0, 0, 0)
-                else:
+                radius = 2 if target == "skill" else 3
+                try:
+                    color, _ = sample_point_color(x, y, radius=radius)
+                except Exception:
                     color = (0, 0, 0)
                 
                 if target == "skill" and idx is not None:
                     entries = self.skill_entries[idx]
                     entries["pixel_coords"] = [x, y]
                     entries["pixel_color"] = list(color)
-                    self.after(0, lambda: self._on_capture_done(f"Skill {idx+1}", x, y, color))
+                    self.after(0, lambda i=idx, x=x, y=y, c=color: self._on_capture_done(f"Skill {i+1}", x, y, c, skill_idx=i))
                 else:
                     data = self.get_current_preset_data()
                     data[target]["coords"] = [x, y]
                     data[target]["color"] = list(color)
-                    self.after(0, lambda: self._on_capture_done(target, x, y, color))
+                    self.after(0, lambda t=target, x=x, y=y, c=color: self._on_capture_done(t, x, y, c))
                 break
             time.sleep(0.01)
 
-    def _on_capture_done(self, target, x, y, color):
-        self.save_config()
-        self.status_label.configure(text=f"Status: {target.upper()} capturado!", text_color="green")
+    def _on_capture_done(self, target, x, y, color, skill_idx=None):
+        if skill_idx is not None and 0 <= skill_idx < len(self.skill_entries):
+            btn = self.skill_entries[skill_idx].get("btn_pixel")
+            if btn is not None:
+                btn.configure(text="Cap ✓", fg_color="#0f766e", hover_color="#115e59")
+
+        self.save_config(notify=False)
+        if target == "mana":
+            if is_valid_mana_color(color):
+                self.status_label.configure(
+                    text=f"Status: MANA OK em ({x}, {y}) | RGB {color}",
+                    text_color="green",
+                )
+            else:
+                self.status_label.configure(
+                    text=f"Aviso: Cor {color} em ({x}, {y}) não parece azul de Mana! Recapture com globo cheio.",
+                    text_color="orange",
+                )
+        elif target == "hp":
+            if is_valid_hp_color(color):
+                self.status_label.configure(
+                    text=f"Status: VIDA OK em ({x}, {y}) | RGB {color}",
+                    text_color="green",
+                )
+            else:
+                self.status_label.configure(
+                    text=f"Aviso: Cor {color} em ({x}, {y}) não parece vermelho de Vida! Recapture com globo cheio.",
+                    text_color="orange",
+                )
+        else:
+            self.status_label.configure(
+                text=f"Status: {target.upper()} capturada em ({x}, {y}) | RGB {color}",
+                text_color="green",
+            )
 
     def toggle_bot(self):
+        if self.is_default_preset():
+            return
         if self.bot_thread is None or not self.bot_thread.is_alive():
             if self.save_config():
                 self.status_label.configure(text="Status: Bot Rodando...", text_color="red")
                 self.btn_start.configure(text="PARAR BOT", fg_color="gray")
                 
                 # Import dinâmico para evitar problemas de recursão se houver
-                from monitor_stats import run_bot
+                try:
+                    from monitor_stats import run_bot
+                except ImportError:
+                    from execution.monitor_stats import run_bot
                 
                 self.stop_event = threading.Event()
-                self.bot_thread = threading.Thread(target=run_bot, args=(self.stop_event,), daemon=True)
+                self.bot_thread = threading.Thread(
+                    target=run_bot,
+                    args=(self.stop_event,),
+                    daemon=True,
+                )
                 self.bot_thread.start()
         else:
             self._stop_bot()
@@ -660,96 +996,66 @@ class PoEBotGUI(ctk.CTk):
 
     def on_closing(self):
         self._stop_bot()
-        if self.browser_process:
-            self.browser_process.terminate()
         self.destroy()
         sys.exit()
 
-    # --- BROWSER MANAGEMENT ---
-    def toggle_browser_detach(self):
-        """Alterna entre o modo embutido e o modo janela flutuante."""
-        self.is_browser_detached = not self.is_browser_detached
-        state = "detached" if self.is_browser_detached else "attached"
-        
+    # --- LINK DA BUILD (NAVEGADOR PADRÃO DO USUÁRIO) ---
+    @staticmethod
+    def _normalize_url(url):
+        cleaned = (url or "").strip()
+        if not cleaned:
+            return ""
+        if not cleaned.startswith(("http://", "https://")):
+            cleaned = "https://" + cleaned
+        return cleaned
+
+    def save_build_url(self):
+        """Salva o link da build no perfil ativo."""
+        url = self._normalize_url(self.entry_build_url.get())
+        self.entry_build_url.delete(0, "end")
+        if url:
+            self.entry_build_url.insert(0, url)
+
+        if self.save_config(notify=False):
+            active_name = self.config["active_preset"]
+            if url:
+                self.status_label.configure(
+                    text=f"Status: Link da build salvo no perfil '{active_name}'!",
+                    text_color="green",
+                )
+            else:
+                self.status_label.configure(
+                    text=f"Status: Link da build removido do perfil '{active_name}'.",
+                    text_color="gray",
+                )
+
+    def open_build_url(self):
+        """Abre o link da build salvo diretamente no navegador padrão do usuário."""
+        raw_url = self.entry_build_url.get().strip()
+        if not raw_url:
+            raw_url = self.get_current_preset_data().get("url", "").strip()
+
+        url = self._normalize_url(raw_url)
+        if not url:
+            self.status_label.configure(
+                text="Aviso: Cole e salve um link de build primeiro.",
+                text_color="orange",
+            )
+            return
+
         try:
-            with open(self.browser_state_file, "w") as f:
-                f.write(state)
+            webbrowser.open(url, new=2)
+            self.status_label.configure(
+                text="Status: Build aberta no seu navegador!",
+                text_color="royalblue",
+            )
         except Exception as e:
-            print(f"Erro ao salvar estado do browser: {e}")
-            
-        if self.is_browser_detached:
-            self.btn_detach.configure(text="🔒 Anexar")
-        else:
-            self.btn_detach.configure(text="🔓 Desprender")
-
-    def start_browser(self):
-        """Inicia o processo do browser usando PySide6 (Edge/Chromium)."""
-        if self.browser_process:
-            try:
-                self.browser_process.terminate()
-            except:
-                pass
-            self.browser_process = None
-            
-        current_preset = self.config["active_preset"]
-        initial_url = self.config["presets"][current_preset].get("url", "https://maxroll.gg/poe2")
-        
-        # Iniciar processo do provedor PySide6
-        # Argumentos: HWND do container, URL inicial, Caminho do arquivo de URL, Caminho do arquivo de estado
-        hwnd = self.browser_container.winfo_id()
-        python_exe = sys.executable
-        if getattr(sys, 'frozen', False):
-            # No EXE, o python_exe é o próprio PoE2-Bot.exe
-            cmd = [python_exe, "--browser"]
-        else:
-            # Em dev, precisamos chamar o script com python
-            # sys.argv[0] traz o caminho do script atual (app_gui.py)
-            cmd = [python_exe, sys.argv[0], "--browser"]
-
-        cmd.extend([
-            str(hwnd), 
-            initial_url, 
-            os.path.abspath(self.browser_url_file),
-            os.path.abspath(self.browser_state_file)
-        ])
-        
-        try:
-            self.browser_process = subprocess.Popen(cmd)
-        except Exception as e:
-            print(f"Erro ao iniciar browser: {e}")
-
-    def reset_browser(self):
-        """Reseta para a URL padrão do Maxroll."""
-        url = "https://maxroll.gg/poe2"
-        # Forçamos a escrita no arquivo de URL para que o browser atualice se estiver aberto
-        try:
-            with open(self.browser_url_file, "w") as f:
-                f.write(url)
-        except:
-            pass
-        # Restartamos pra garantir que ele volte pro home mesmo que tenha navegado longe
-        self.start_browser()
-
-    def on_browser_resize(self, event):
-        """O resize agora é tratado pelo timer no browser_provider.py."""
-        pass
+            self.status_label.configure(
+                text=f"Erro ao abrir navegador: {e}",
+                text_color="red",
+            )
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    
-    # Check for browser mode
-    if len(sys.argv) > 1 and sys.argv[1] == "--browser":
-        try:
-            from browser_provider import main as browser_main
-        except ImportError:
-            from execution.browser_provider import main as browser_main
-        
-        # O browser_provider espera: hwnd, url, url_file, state_file
-        # sys.argv atual: [exe, --browser, hwnd, url, url_file, state_file]
-        new_args = [sys.argv[0]]
-        new_args.extend(sys.argv[2:])
-        sys.argv = new_args
-        browser_main()
-    else:
-        app = PoEBotGUI()
-        app.mainloop()
+    app = PoEBotGUI()
+    app.mainloop()
