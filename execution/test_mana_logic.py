@@ -240,7 +240,42 @@ def test_skill_patch_and_combo_engine():
     # Smoke test real de captura de tela
     patch = get_region_pixels(10, 10, radius=2)
     assert patch.shape == (5, 5, 3)
-    print("[OK] Classificação e motor de Skills (Pixel + Pausa + Combo + Foco).")
+
+    # --- Modo INATIVA (skills por carga, ex: Frenzy) ---
+    inactive_icon = (45, 50, 52)  # Ícone acinzentado/apagado no Hideout sem Frenzy
+    # Continua inativa (exato ou leve oscilação de iluminação no mapa) -> NÃO pronta
+    assert not analyze_skill_patch(
+        make_patch((45, 50, 52), size=5), inactive_icon, trigger_mode="inactive"
+    )["is_ready"]
+    assert not analyze_skill_patch(
+        make_patch((52, 56, 60), size=5), inactive_icon, trigger_mode="inactive"
+    )["is_ready"]
+
+    # Escureceu por menu Esc ou fade -> SKILL_DIMMED (NÃO dispara falso positivo!)
+    dimmed = analyze_skill_patch(
+        make_patch((16, 18, 20), size=5), inactive_icon, trigger_mode="inactive"
+    )
+    assert not dimmed["is_ready"] and dimmed["state"] == "SKILL_DIMMED"
+
+    # Tela preta de loading -> BLACK_SCREEN (NÃO dispara!)
+    blk = analyze_skill_patch(
+        make_patch((0, 0, 0), size=5), inactive_icon, trigger_mode="inactive"
+    )
+    assert not blk["is_ready"] and blk["state"] == "BLACK_SCREEN"
+
+    # Gerou cargas de Frenzy -> ícone acende com cor/brilho -> SKILL_READY!
+    lit_frenzy = analyze_skill_patch(
+        make_patch((80, 195, 110), size=5), inactive_icon, trigger_mode="inactive"
+    )
+    assert lit_frenzy["is_ready"] and lit_frenzy["state"] == "SKILL_READY"
+
+    # Ícone inativo cinza claro que ganha saturação ao ativar -> SKILL_READY!
+    lit_sat = analyze_skill_patch(
+        make_patch((95, 42, 22), size=5), (90, 90, 90), trigger_mode="inactive"
+    )
+    assert lit_sat["is_ready"] and lit_sat["state"] == "SKILL_READY"
+
+    print("[OK] Classificação e motor de Skills (Ativa, Inativa/Frenzy, Pausa, Combo e Foco).")
 
 
 if __name__ == "__main__":

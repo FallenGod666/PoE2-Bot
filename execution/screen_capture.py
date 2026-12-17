@@ -412,12 +412,16 @@ def analyze_skill_patch(
     max_v_diff=0.20,
     max_h_diff=28.0,
     max_s_diff=0.30,
+    trigger_mode="active",
 ):
     """
     Analisa uma região 5x5 do ícone de uma habilidade na barra de skills do PoE2:
-      - SKILL_READY: A cor mediana da região corresponde ao estado pronto (RGB + brilho/matiz HSV).
-      - SKILL_NOT_READY: Habilidade em cooldown, escurecida, sem mana ou ícone alterado.
-      - BLACK_SCREEN: Tela preta absoluta (loading / minimizado).
+      - trigger_mode == "active" (padrão):
+          SKILL_READY quando a cor mediana corresponde ao estado pronto capturado.
+      - trigger_mode == "inactive" (skills ativadas por cargas, ex: Frenzy):
+          Você captura o pixel com a skill INATIVA/apagada; retorna SKILL_READY
+          assim que o ícone muda e acende (ganha brilho/cor), ignorando tela preta
+          e escurecimento de menu/Esc.
     """
     arr = np.asarray(patch_rgb, dtype=np.uint8)
     flat = arr.reshape(-1, 3)
@@ -433,6 +437,7 @@ def analyze_skill_patch(
             "match_ratio": 0.0,
             "median_rgb": median_rgb,
             "median_hsv": (round(med_h, 1), round(med_s * 100, 1), round(med_v * 100, 1)),
+            "trigger_mode": trigger_mode,
         }
 
     target = np.asarray(target_rgb, dtype=np.int16)
@@ -445,23 +450,65 @@ def analyze_skill_patch(
     if tgt_s >= 0.20:
         h_ok = circular_hue_diff(med_h, tgt_h) <= max_h_diff
         s_ok = abs(med_s - tgt_s) <= max_s_diff
-        is_ready = rgb_ok and v_ok and h_ok and s_ok
+        matches_target = rgb_ok and v_ok and h_ok and s_ok
     else:
-        is_ready = rgb_ok and v_ok
+        matches_target = rgb_ok and v_ok
+
+    mode = str(trigger_mode or "active").strip().lower()
+    if mode == "inactive":
+        # No modo "Inativa", usa faixa mais justa para reconhecer que continua apagada,
+        # permitindo detectar rapidamente quando a skill acende sem perder tolerância a micro-ruído.
+        inact_tol = min(tolerance, 22)
+        inact_rgb_ok = is_color_in_range(median_rgb, target_rgb, tolerance=inact_tol)
+        inact_v_ok = abs(med_v - tgt_v) <= 0.08
+        if tgt_s >= 0.20:
+            still_inactive = (
+                inact_rgb_ok
+                and inact_v_ok
+                and (circular_hue_diff(med_h, tgt_h) <= 20.0)
+                and (abs(med_s - tgt_s) <= 0.15)
+            )
+        else:
+            still_inactive = inact_rgb_ok and inact_v_ok and (abs(med_s - tgt_s) <= 0.15)
+
+        if still_inactive:
+            state = "SKILL_NOT_READY"
+            is_ready = False
+        else:
+            # Só considera ativada se ficou mais clara, mais colorida ou claramente iluminada
+            # (evita falso disparo quando o menu Esc/fade escurece o ícone inativo)
+            brighter = med_v >= (tgt_v + 0.06)
+            more_colorful = (med_s >= (tgt_s + 0.12)) and (med_v >= max(0.18, tgt_v - 0.03))
+            lit_color_change = (not inact_rgb_ok) and (med_v >= max(0.25, tgt_v - 0.02))
+            if brighter or more_colorful or lit_color_change:
+                state = "SKILL_READY"
+                is_ready = True
+            else:
+                state = "SKILL_DIMMED"
+                is_ready = False
+    else:
+        is_ready = matches_target
+        state = "SKILL_READY" if is_ready else "SKILL_NOT_READY"
 
     return {
-        "state": "SKILL_READY" if is_ready else "SKILL_NOT_READY",
+        "state": state,
         "is_ready": is_ready,
         "match_ratio": match_ratio,
         "median_rgb": median_rgb,
         "median_hsv": (round(med_h, 1), round(med_s * 100, 1), round(med_v * 100, 1)),
+        "trigger_mode": mode,
     }
 
 
-def check_skill_status(x, y, target_rgb, radius=2, tolerance=38):
+def check_skill_status(x, y, target_rgb, radius=2, tolerance=38, trigger_mode="active"):
     """Captura patch 5x5 em (x, y) e verifica se a skill está pronta para uso."""
     patch = get_region_pixels(x, y, radius=radius)
-    result = analyze_skill_patch(patch, target_rgb=target_rgb, tolerance=tolerance)
+    result = analyze_skill_patch(
+        patch,
+        target_rgb=target_rgb,
+        tolerance=tolerance,
+        trigger_mode=trigger_mode,
+    )
     result["coords"] = (int(x), int(y))
     return result
 

@@ -391,6 +391,7 @@ def run_bot(stop_event=None, status_callback=None):
             "enabled": bool(skill.get("enabled", False)),
             "pixel_coords": skill.get("pixel_coords", [0, 0]),
             "pixel_color": skill.get("pixel_color", [0, 0, 0]),
+            "trigger_mode": str(skill.get("trigger_mode", "active")).strip().lower(),
             "tolerance": int(skill.get("tolerance", 38)),
             "sample_radius": int(skill.get("sample_radius", 2)),
             "engine": engine,
@@ -515,6 +516,7 @@ def run_bot(stop_event=None, status_callback=None):
                         target_rgb=sr["pixel_color"],
                         radius=sr["sample_radius"],
                         tolerance=sr["tolerance"],
+                        trigger_mode=sr["trigger_mode"],
                     )
 
                 sk_dec = eng.evaluate(skill_analysis, now, is_focused=True)

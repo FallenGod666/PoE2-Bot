@@ -257,17 +257,30 @@ class PoEBotGUI(ctk.CTk):
             text="Magias (Pixel + Pausa + Combo)",
             font=ctk.CTkFont(size=18, weight="bold"),
         )
-        self.label_skills_title.grid(row=0, column=0, padx=20, pady=(16, 8))
+        self.label_skills_title.grid(row=0, column=0, padx=20, pady=(16, 2))
+
+        self.label_skills_info = ctk.CTkLabel(
+            self.frame_right,
+            text=(
+                "Para habilidades que precisam de cargas para ativar (ex: Frenzy), "
+                "marque a opção 'Charge' e capture o pixel com ela inativa."
+            ),
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8",
+            wraplength=420,
+            justify="center",
+        )
+        self.label_skills_info.grid(row=1, column=0, padx=20, pady=(0, 8))
 
         self.frame_skills_list = ctk.CTkFrame(self.frame_right)
-        self.frame_skills_list.grid(row=1, column=0, padx=20, pady=8, sticky="nsew")
+        self.frame_skills_list.grid(row=2, column=0, padx=20, pady=8, sticky="nsew")
         self.frame_skills_list.grid_columnconfigure(0, weight=1)
 
         self.skill_entries = []
 
         # --- LINK DA BUILD (Abaixo das Skills — abre no navegador padrão do usuário) ---
         self.frame_build = ctk.CTkFrame(self.frame_right)
-        self.frame_build.grid(row=2, column=0, padx=20, pady=(10, 16), sticky="ew")
+        self.frame_build.grid(row=3, column=0, padx=20, pady=(10, 16), sticky="ew")
 
         self.label_build_title = ctk.CTkLabel(
             self.frame_build,
@@ -408,6 +421,7 @@ class PoEBotGUI(ctk.CTk):
                 "combo_key": "",
                 "combo_delay": 0.3,
                 "pause": 5.0,
+                "trigger_mode": "active",
                 "confirm_frames": 2,
                 "enabled": False,
                 "pixel_coords": [0, 0],
@@ -560,6 +574,7 @@ class PoEBotGUI(ctk.CTk):
                 "combo_key": "",
                 "combo_delay": 0.3,
                 "pause": 5.0,
+                "trigger_mode": "active",
                 "confirm_frames": 2,
                 "enabled": False,
                 "pixel_coords": [0, 0],
@@ -571,6 +586,7 @@ class PoEBotGUI(ctk.CTk):
             if "combo_key" not in s: s["combo_key"] = ""
             if "combo_delay" not in s: s["combo_delay"] = 0.3
             if "pause" not in s: s["pause"] = float(s.get("timer", 5.0))
+            if "trigger_mode" not in s: s["trigger_mode"] = "active"
             if "confirm_frames" not in s: s["confirm_frames"] = 2
             if "enabled" not in s: s["enabled"] = False
             if "pixel_coords" not in s: s["pixel_coords"] = [0, 0]
@@ -626,11 +642,14 @@ class PoEBotGUI(ctk.CTk):
                 except ValueError:
                     pause_float = 5.0
                 
+                trigger_mode = "inactive" if entries["charge_var"].get() else "active"
+
                 new_skills.append({
                     "key": key_val,
                     "combo_key": combo_key_val,
                     "combo_delay": delay_float,
                     "pause": pause_float,
+                    "trigger_mode": trigger_mode,
                     "confirm_frames": 2,
                     "enabled": entries["switch_var"].get() == "on",
                     "pixel_coords": entries["pixel_coords"],
@@ -728,6 +747,7 @@ class PoEBotGUI(ctk.CTk):
         ctk.CTkLabel(header_frame, text="+Combo", width=48, font=header_font).pack(side="left", padx=2)
         ctk.CTkLabel(header_frame, text="Delay(s)", width=50, font=header_font).pack(side="left", padx=2)
         ctk.CTkLabel(header_frame, text="Pausa(s)", width=55, font=header_font).pack(side="left", padx=2)
+        ctk.CTkLabel(header_frame, text="Charge", width=50, font=header_font).pack(side="left", padx=2)
         ctk.CTkLabel(header_frame, text="Pixel", width=58, font=header_font).pack(side="left", padx=2)
 
         for i in range(6):
@@ -773,6 +793,16 @@ class PoEBotGUI(ctk.CTk):
             entry_pause.insert(0, str(skill.get("pause", skill.get("timer", 5.0))))
             entry_pause.pack(side="left", padx=2)
 
+            is_charge = str(skill.get("trigger_mode", "active")).lower() == "inactive"
+            charge_var = ctk.BooleanVar(value=is_charge)
+            chk_charge = ctk.CTkCheckBox(
+                row_frame,
+                text="",
+                variable=charge_var,
+                width=24,
+            )
+            chk_charge.pack(side="left", padx=(15, 13))
+
             p_coords = skill.get("pixel_coords", [0, 0])
             has_pixel = isinstance(p_coords, list) and len(p_coords) == 2 and p_coords != [0, 0]
             btn_pixel = ctk.CTkButton(
@@ -791,6 +821,7 @@ class PoEBotGUI(ctk.CTk):
                 "entry_combo_key": entry_combo_key,
                 "entry_combo_delay": entry_combo_delay,
                 "entry_pause": entry_pause,
+                "charge_var": charge_var,
                 "btn_pixel": btn_pixel,
                 "confirm_frames": skill.get("confirm_frames", 2),
                 "pixel_coords": p_coords,
@@ -899,7 +930,12 @@ class PoEBotGUI(ctk.CTk):
         threading.Thread(target=self._capture_task, args=(target, key), daemon=True).start()
 
     def start_skill_pixel_capture(self, idx):
-        self.status_label.configure(text=f"Status: Mova mouse no SLOT {idx+1} e aperte 'P'", text_color="orange")
+        is_charge = self.skill_entries[idx]["charge_var"].get()
+        hint = "INATIVA/sem carga" if is_charge else "ATIVA/pronta"
+        self.status_label.configure(
+            text=f"Status: Mova o mouse no SLOT {idx+1} (skill {hint}) e aperte 'P'",
+            text_color="orange",
+        )
         threading.Thread(target=self._capture_task, args=("skill", "p", idx), daemon=True).start()
 
     def _capture_task(self, target, key, idx=None):

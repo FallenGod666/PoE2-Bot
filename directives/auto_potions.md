@@ -17,6 +17,7 @@ Automatically use Life and Mana potions and cast pixel-triggered Skills (with op
   - `combo_key`: Optional secondary skill key cast together with `key` (e.g., Frost Bomb + Orb of Storms).
   - `combo_delay`: Non-blocking delay in seconds between `key` and `combo_key` (default `0.3s`).
   - `pause`: Seconds to wait after finishing the cast sequence before checking that skill's pixel again (replaces legacy periodic timers).
+  - `trigger_mode`: `"active"` (default — capture while ready, casts when pixel matches) or `"inactive"` (for charge-gated skills like Frenzy — capture while inactive/disabled, casts when icon changes & lights up, ignoring black screens and Esc menu dimming).
   - `confirm_frames`: Consecutive `SKILL_READY` reads before firing (default `2`).
 - **Unified Debug Mode**: Optional (`debug_mode`), displaying live HP, Mana, Focus, and Skill states in the GUI and logging transitions to `.tmp/bot_debug.log`.
 
