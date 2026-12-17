@@ -24,6 +24,12 @@ try:
         is_valid_mana_color,
         sample_point_color,
     )
+    from updater import (
+        apply_update_and_restart,
+        check_for_update,
+        download_update,
+    )
+    from version import APP_NAME, APP_VERSION
 except ImportError:
     from execution.app_paths import (
         DEFAULT_BUILD_URL,
@@ -36,6 +42,12 @@ except ImportError:
         is_valid_mana_color,
         sample_point_color,
     )
+    from execution.updater import (
+        apply_update_and_restart,
+        check_for_update,
+        download_update,
+    )
+    from execution.version import APP_NAME, APP_VERSION
 
 # Configuração de caminhos para PyInstaller
 def resource_path(relative_path):
@@ -53,29 +65,58 @@ class PoEBotGUI(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("PoE2 Bot")
+        self.title(f"{APP_NAME} v{APP_VERSION}")
         self.resizable(True, True)
         self.minsize(560, 360)
 
         self.bot_thread = None
         self.stop_event = None
+        self.pending_update_info = None
+        self._updating_now = False
         # Carrega/cria config exclusivamente em AppData\Roaming\Poe2-Bot
         self.config: dict = self.load_config()
 
         # Configurar fechamento seguro
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
-        # ... (rest of standard UI setup omitted for brevity in this replace block, but I must keep the structure)
-        # To be safe, I will include the lines I need to modify specifically.
-
-        # Main Layout: 3 rows (Top bar, Left/Right content, Status)
+        # Main Layout: Row 0 (Update Banner opcional), Row 1 (Top bar), Row 2 (Conteúdo)
         self.grid_columnconfigure(0, weight=1)
         self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        # --- BANNER DE ATUALIZAÇÃO AUTOMÁTICA (Oculto até detectar nova versão) ---
+        self.frame_update_banner = ctk.CTkFrame(
+            self,
+            fg_color="#1e3a5f",
+            border_width=1,
+            border_color="#38bdf8",
+        )
+        self.frame_update_banner.grid_columnconfigure(0, weight=1)
+
+        self.label_update_msg = ctk.CTkLabel(
+            self.frame_update_banner,
+            text="",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#f8fafc",
+            anchor="w",
+        )
+        self.label_update_msg.grid(row=0, column=0, padx=(14, 10), pady=8, sticky="ew")
+
+        self.btn_update_now = ctk.CTkButton(
+            self.frame_update_banner,
+            text="Update Now",
+            width=115,
+            height=28,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#d97706",
+            hover_color="#b45309",
+            command=self._start_update_download,
+        )
+        self.btn_update_now.grid(row=0, column=1, padx=(0, 12), pady=6)
         
         # --- BARRA SUPERIOR (Presets) ---
         self.frame_top = ctk.CTkFrame(self)
-        self.frame_top.grid(row=0, column=0, columnspan=2, padx=20, pady=(20, 0), sticky="ew")
+        self.frame_top.grid(row=1, column=0, columnspan=2, padx=20, pady=(16, 0), sticky="ew")
         self.frame_top.grid_columnconfigure(1, weight=1)
 
         self.label_preset = ctk.CTkLabel(self.frame_top, text="Perfil:", font=ctk.CTkFont(weight="bold"))
@@ -147,7 +188,7 @@ class PoEBotGUI(ctk.CTk):
 
         # --- COLUNA ESQUERDA (Configurações Gerais) ---
         self.frame_left = ctk.CTkFrame(self)
-        self.frame_left.grid(row=1, column=0, padx=20, pady=20, sticky="nsew")
+        self.frame_left.grid(row=2, column=0, padx=20, pady=20, sticky="nsew")
         self.frame_left.grid_columnconfigure(0, weight=1)
 
         self.label_title = ctk.CTkLabel(self.frame_left, text="Controles Gerais", font=ctk.CTkFont(size=20, weight="bold"))
@@ -249,7 +290,7 @@ class PoEBotGUI(ctk.CTk):
 
         # --- COLUNA DIREITA (Magias por Pixel + Pausa + Combo) ---
         self.frame_right = ctk.CTkFrame(self)
-        self.frame_right.grid(row=1, column=1, padx=20, pady=20, sticky="nsew")
+        self.frame_right.grid(row=2, column=1, padx=20, pady=20, sticky="nsew")
         self.frame_right.grid_columnconfigure(0, weight=1)
 
         self.label_skills_title = ctk.CTkLabel(
@@ -321,6 +362,9 @@ class PoEBotGUI(ctk.CTk):
 
         # Preencher todos os widgets com o perfil ativo
         self.refresh_ui()
+
+        # Verificar atualizações em segundo plano (sem travar a inicialização)
+        self.after(1200, self._start_update_check)
 
     def _on_any_click(self, event):
         """Desfoca o widget atual se o clique for fora de um campo de entrada."""
@@ -673,13 +717,13 @@ class PoEBotGUI(ctk.CTk):
             self._stop_bot()
             self.frame_left.grid_remove()
             self.frame_right.grid_remove()
-            self.frame_default_welcome.grid(row=1, column=0, columnspan=2, padx=20, pady=20, sticky="nsew")
+            self.frame_default_welcome.grid(row=2, column=0, columnspan=2, padx=20, pady=20, sticky="nsew")
             self.btn_rename_preset.configure(state="disabled")
             self.btn_delete_preset.configure(state="disabled")
         else:
             self.frame_default_welcome.grid_remove()
-            self.frame_left.grid(row=1, column=0, padx=20, pady=20, sticky="nsew")
-            self.frame_right.grid(row=1, column=1, padx=20, pady=20, sticky="nsew")
+            self.frame_left.grid(row=2, column=0, padx=20, pady=20, sticky="nsew")
+            self.frame_right.grid(row=2, column=1, padx=20, pady=20, sticky="nsew")
             self.btn_rename_preset.configure(state="normal")
             self.btn_delete_preset.configure(state="normal")
 
@@ -1034,6 +1078,101 @@ class PoEBotGUI(ctk.CTk):
         self._stop_bot()
         self.destroy()
         sys.exit()
+
+    # --- AUTO-ATUALIZAÇÃO (GITHUB RELEASES) ---
+    def _start_update_check(self):
+        """Dispara checagem de nova versão em thread separada sem travar a UI."""
+        threading.Thread(target=self._update_check_worker, daemon=True).start()
+
+    def _update_check_worker(self):
+        info = check_for_update(current_version=APP_VERSION)
+        if info.get("update_available"):
+            self.after(0, lambda i=info: self._show_update_banner(i))
+
+    def _show_update_banner(self, info):
+        self.pending_update_info = info
+        latest = info.get("latest_version", "")
+        self.label_update_msg.configure(
+            text=f"🚀 Nova versão v{latest} disponível! (Atual: v{APP_VERSION})"
+        )
+        self.btn_update_now.configure(state="normal", text="Update Now")
+        self.frame_update_banner.grid(row=0, column=0, columnspan=2, padx=20, pady=(14, 0), sticky="ew")
+        self.update_idletasks()
+        req_w = self.winfo_reqwidth()
+        req_h = self.winfo_reqheight()
+        if req_w > 0 and req_h > 0:
+            self.geometry(f"{max(req_w, 560)}x{max(req_h, 360)}")
+
+    def _start_update_download(self):
+        if self._updating_now or not self.pending_update_info:
+            return
+        download_url = self.pending_update_info.get("download_url", "")
+        if not download_url:
+            return
+
+        self._updating_now = True
+        self._stop_bot()
+        self.btn_update_now.configure(state="disabled", text="Baixando...")
+        latest = self.pending_update_info.get("latest_version", "")
+        self.label_update_msg.configure(text=f"⏳ Baixando atualização v{latest}...")
+
+        threading.Thread(
+            target=self._update_download_worker,
+            args=(download_url, latest),
+            daemon=True,
+        ).start()
+
+    def _update_download_worker(self, download_url, latest_version):
+        last_pct = {"val": -1}
+
+        def on_progress(downloaded, total):
+            if total > 0:
+                pct = int((downloaded * 100) / total)
+                if pct != last_pct["val"]:
+                    last_pct["val"] = pct
+                    mb_done = downloaded / (1024 * 1024)
+                    mb_tot = total / (1024 * 1024)
+                    msg = f"⏳ Baixando v{latest_version}... {pct}% ({mb_done:.1f} / {mb_tot:.1f} MB)"
+                    self.after(0, lambda m=msg: self.label_update_msg.configure(text=m))
+            else:
+                mb_done = downloaded / (1024 * 1024)
+                msg = f"⏳ Baixando v{latest_version}... {mb_done:.1f} MB"
+                self.after(0, lambda m=msg: self.label_update_msg.configure(text=m))
+
+        try:
+            new_exe_path = download_update(download_url, progress_callback=on_progress)
+            self.after(0, lambda p=new_exe_path, v=latest_version: self._on_update_downloaded(p, v))
+        except Exception as e:
+            self.after(0, lambda err=str(e): self._on_update_failed(err))
+
+    def _on_update_downloaded(self, new_exe_path, latest_version):
+        applied = apply_update_and_restart(new_exe_path)
+        if applied:
+            self.label_update_msg.configure(
+                text=f"✅ v{latest_version} baixada! Aplicando atualização e reiniciando..."
+            )
+            self.after(400, self._exit_for_update)
+        else:
+            self._updating_now = False
+            self.btn_update_now.configure(state="normal", text="Update Now")
+            self.label_update_msg.configure(
+                text=f"✅ v{latest_version} baixada (modo dev — .exe salvo em AppData\\updates)"
+            )
+            messagebox.showinfo(
+                "Atualização Baixada (Modo Dev)",
+                f"O novo PoE2-Bot.exe (v{latest_version}) foi baixado e validado em:\n{new_exe_path}\n\n"
+                "Quando executado pelo PoE2-Bot.exe compilado, a substituição e reinício acontecem automaticamente.",
+            )
+
+    def _on_update_failed(self, error_msg):
+        self._updating_now = False
+        self.btn_update_now.configure(state="normal", text="Tentar Novamente")
+        self.label_update_msg.configure(text=f"⚠️ Falha ao atualizar: {error_msg[:60]}")
+
+    def _exit_for_update(self):
+        self._stop_bot()
+        self.destroy()
+        os._exit(0)
 
     # --- LINK DA BUILD (NAVEGADOR PADRÃO DO USUÁRIO) ---
     @staticmethod
